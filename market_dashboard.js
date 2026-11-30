@@ -147,7 +147,8 @@ function calendarAxis({start,end},left,right){
 }
 
 function matchesInstrument(name,id,query){
-  return (name+" "+id+" "+(lookup.get(id)?.code || "")).toLowerCase().includes(query.trim().toLowerCase());
+  const normalize = value => value.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+  return normalize(name+" "+id+" "+(lookup.get(id)?.code || "")).includes(normalize(query));
 }
 
 const macroRate = {id:"DGS10", name:"美国 10 年期国债收益率", code:"DGS10", unit:"%", source:"FRED"};
@@ -203,11 +204,13 @@ function formatTime(row) {
   return [row.timestamp, row.zone, row.source].filter(Boolean).join(" · ");
 }
 function renderCards() {
-  const cards = ["sh000001", "sh000300", "us.INX", "us.IXIC"].map(id => {
+  const defaults = {sh000001:"上证指数",sh000300:"沪深 300", "us.INX":"标普 500 指数", "us.IXIC":"纳斯达克综合指数"};
+  const query = $("index-search").value;
+  const cards = Object.keys(defaults).filter(id => [defaults[id],lookup.get(id)?.name || ""]
+    .some(name => matchesInstrument(name,id,query))).map(id => {
     const item = lookup.get(id);
     const button = node("button", "", "quote-card");
     button.type = "button";
-    const defaults = {sh000001:"上证指数",sh000300:"沪深 300", "us.INX":"标普 500 指数", "us.IXIC":"纳斯达克综合指数"};
     button.append(node("span", item?.name || defaults[id]), node("strong", format(item?.value), "quote-price"));
     const bottom = node("span", "", "card-bottom");
     bottom.append(change(item?.percent), node("small", item ? item.timestamp.slice(5, 16) + " " + item.zone : "报价暂不可用"));
@@ -216,7 +219,7 @@ function renderCards() {
     button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("market-index-select", {detail:id})));
     return button;
   });
-  $("overview").replaceChildren(...cards);
+  $("overview").replaceChildren(...(cards.length ? cards : [node("p", "暂无匹配指数", "note")]));
 }
 function renderQuotes() {
   const term=$("extra-search").querySelector("input").value;
@@ -376,6 +379,8 @@ function renderExtraRange(){
   if(!extraResult) return;
   const {points, source, cached}=extraResult;
   const {start,end}=extraTimeline.setLatest(points.at(-1).date);
+  $("market-extra").dataset.assistantStart = start;
+  $("market-extra").dataset.assistantEnd = end;
   series=points.filter(point=>point.date>=start && point.date<=end);
   renderIndicators(points.filter(point=>point.date<=end));
   $("trend-status").textContent=series.length?"":"所选区间没有交易数据";
@@ -387,6 +392,10 @@ function renderExtraRange(){
 async function selectSymbol(symbol, name) {
   const ticket = ++trendRequest;
   active = symbol;
+  const extraBoard = $("market-extra");
+  extraBoard.dataset.assistantSymbols = symbol;
+  delete extraBoard.dataset.assistantStart;
+  delete extraBoard.dataset.assistantEnd;
   extraResult=null;
   $("extra-tooltip").hidden=true;
   if (!lookup.has(symbol) && symbol!==macroRate.id) loadInstrumentQuote({id:symbol}).then(()=>{
@@ -440,7 +449,8 @@ async function selectSymbol(symbol, name) {
     renderExtraRange();
   } catch (error) {
     if (ticket !== trendRequest) return;
-    $("trend-status").textContent = (symbol.startsWith("BK") ? "东方财富板块日线" : "日线") + "暂时无法加载";
+    $("trend-status").textContent = (symbol.startsWith("BK") ? "东方财富板块日线" : "日线") +
+      "暂未返回" + (lookup.get(symbol)?.value != null ? "，已显示最新可用报价" : "");
     $("trend-retry").hidden = false;
     if (symbol.startsWith("BK")) {
       $("trend-official").href = "https://quote.eastmoney.com/bk/90." + encodeURIComponent(symbol) + ".html";
@@ -535,6 +545,16 @@ function initMarketViews(){
 }
 
 function initMarket() {
+  const boards = $("market-boards");
+  const focusBoard = event => {
+    const board = event.target.closest(".market-board");
+    if (!board) return;
+    boards.querySelectorAll("[data-assistant-current]").forEach(item => delete item.dataset.assistantCurrent);
+    board.dataset.assistantCurrent = "true";
+  };
+  $("index-search").addEventListener("input", renderCards);
+  boards.addEventListener("pointerdown", focusBoard);
+  boards.addEventListener("focusin", focusBoard);
   initMarketViews();
   extraTimeline=new ChartTimeline($("extra-timeline"),renderExtraRange);
   initExtraSearch();

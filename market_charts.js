@@ -190,6 +190,8 @@ class MarketBoard {
   async load() {
     const ticket = ++this.ticket;
     const ids = this.mode === "multi" ? Array.from(this.selected) : [this.single];
+    const board = this.canvas.closest(".market-board");
+    board.dataset.assistantSymbols = ids.join(",");
     this.element(".board-axis").textContent = this.mode === "multi" ? "区间累计涨跌幅" : "日线价格 · " + this.config.unit;
     this.element(".board-note").textContent = "";
     this.element(".board-retry").hidden = true;
@@ -225,6 +227,8 @@ class MarketBoard {
     }
     const latest = available.map(item=>item.points.at(-1).date).sort().at(-1);
     const {start:requestedStart,end} = this.timeline.setLatest(latest);
+    board.dataset.assistantStart = requestedStart || "";
+    board.dataset.assistantEnd = end || "";
     let start = requestedStart;
     if (available.length > 1) {
       const otherDates = available.slice(1).map(item=>new Set(item.points.map(point=>point.date)));

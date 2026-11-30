@@ -352,6 +352,8 @@ body {
 </style>
 <link rel="stylesheet" href="dashboard_fonts.css">
 <link rel="stylesheet" href="dashboard_glass.css">
+<link rel="stylesheet" href="factor_experience.css">
+<script src="factor_experience.js" defer></script>
 </head>
 <body class="dashboard-page">
 <canvas id="bg"></canvas>
@@ -361,8 +363,8 @@ body {
 
 <header class="dashboard-header"><div class="dashboard-header-inner"><div class="dashboard-header-row">
   <div class="dashboard-identity"><span aria-hidden="true">F</span><strong>Factor Lab</strong></div>
-  <nav class="research-nav" aria-label="主导航"><a href="market_dashboard.html">市场行情</a><a href="factor_compare.html" aria-current="page">因子选股</a></nav>
-</div><nav class="research-nav factor-nav" aria-label="因子选股子导航"><a href="factor_compare.html" aria-current="page">回测对比</a><a href="factor_holdings.html">持仓明细</a><a href="factor_library.html">因子库</a></nav></div></header>
+  <nav class="research-nav" aria-label="主导航"><a href="http://127.0.0.1:8769/market_dashboard.html">市场行情</a><a href="factor_compare.html" aria-current="page">因子选股</a></nav>
+</div><nav class="research-nav factor-nav" aria-label="因子选股子导航"><a href="factor_compare.html" aria-current="page">回测对比</a><a href="factor_holdings.html">持仓明细</a><a href="http://127.0.0.1:8769/factor_library.html">因子库</a></nav></div></header>
 <div class="app backtest-app">
 <section class="hero">
     <div><h1 class="page-title">回测对比</h1><p><span id="metaRange">—</span> · <span id="metaSrc">—</span></p></div>
@@ -401,7 +403,8 @@ body {
       <span id="modeNote">策略净值 ÷ 基准净值 − 1 · 零线上方为跑赢</span>
     </div>
     <div class="chart-controls factor-controls">
-      <span>点击图例选择策略</span>
+      <input class="fl-strategy-search" type="search" id="strategy-search" aria-label="搜索回测策略" placeholder="搜索策略名称或代码">
+      <span id="strategy-matches" role="status">点击图例选择策略</span>
       <button type="button" id="factorNotes" aria-label="因子公式与来源" hidden>因子说明</button>
     </div>
     <div class="chartwrap">
@@ -652,10 +655,26 @@ const chartResizeObserver = new ResizeObserver(refreshChart);
 chartResizeObserver.observe(cv.parentElement);
 
 /* ================= 图例 ================= */
+const strategySearch = document.getElementById("strategy-search");
+function matchingStrategies() {
+  const term = strategySearch.value.trim().toLowerCase().replace(/\s+/g, "");
+  return [...ranked, bench].filter(strategy => (strategy.name + strategy.key)
+    .replace(/\s+/g, "").toLowerCase().includes(term));
+}
+strategySearch.addEventListener("input", () => {
+  hover = null;
+  buildLegend();
+  buildTable();
+  draw();
+});
 function buildLegend() {
   const box = document.getElementById("legend");
   box.innerHTML = "";
-  [...ranked, bench].sort((a,b)=>Number(defaultLines.has(b.key))-Number(defaultLines.has(a.key))).forEach(s => {
+  const matches = matchingStrategies();
+  document.getElementById("strategy-matches").textContent = strategySearch.value.trim()
+    ? matches.length ? "匹配 " + matches.length + " 条策略" : "暂无匹配策略"
+    : "点击图例选择策略";
+  matches.sort((a,b)=>Number(defaultLines.has(b.key))-Number(defaultLines.has(a.key))).forEach(s => {
     const last = PCT[SER.indexOf(s)][N-1];
     const el = document.createElement("button");
     el.type = "button";
@@ -676,7 +695,7 @@ function buildTable() {
   const tb = document.getElementById("tbody");
   const signed = (v,unit) => '<td class="' + (v >= 0 ? 'pos' : 'neg') + '">' + (v >= 0 ? '+' : '') + v.toFixed(2) + unit + '</td>';
   tb.innerHTML = "";
-  [...ranked, bench].forEach(s => {
+  matchingStrategies().forEach(s => {
     const m = excess(s.key);
     const tr = document.createElement("tr");
     if (s.key === "MULTI") tr.className = "composite-row";

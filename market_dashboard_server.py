@@ -17,6 +17,8 @@ import re
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from factor_assistant import AssistantError, read_data, reply
+
 ROOT = Path(__file__).resolve().parent
 CN_TZ = timezone(timedelta(hours=8))
 MARKETS = {
@@ -66,6 +68,9 @@ AUDIT_CSV = re.compile(r'/data/(?:demo|jqdata_[0-9]{8}_[0-9]{8})/(?:trades|holdi
 OVERVIEW_CACHE = ROOT / 'data' / 'market_overview_cache.json'
 OVERVIEW_LOCK = Lock()
 FILES = {
+    '/assets/factor-caishen.png': 'assets/factor-caishen.png',
+    '/assets/factor-researcher.png': 'assets/factor-researcher.png',
+    '/factor_experience.js': 'factor_experience.js', '/factor_experience.css': 'factor_experience.css',
     '/': 'market_dashboard.html', '/market_dashboard.html': 'market_dashboard.html',
     '/factor_library.html': 'factor_library.html',
     '/market_intraday.js': 'market_intraday.js',
@@ -184,40 +189,48 @@ def overview(bucket):
     return result
 
 
+def east_mobile_chart(host, kind, secid, callback=None, **params):
+    if callback:
+        params['cb'] = callback
+    url = f'https://{host}/api/qt/stock/{kind}/get?' + urlencode(dict(secid=secid, **params))
+    request = Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://wap.eastmoney.com/'})
+    with urlopen(request, timeout=5) as response:
+        payload = response.read(1_000_000).decode('utf-8-sig').strip()
+    if callback:
+        wrapped = re.fullmatch(re.escape(callback) + r'\((.*)\);?', payload, flags=re.S)
+        if not wrapped:
+            raise ValueError('东方财富响应格式异常')
+        payload = wrapped.group(1)
+    return east_chart_data(json.loads(payload), secid)
+
+
+def east_chart_data(payload, secid):
+    data = payload.get('data') or {}
+    market, code = secid.split('.', 1)
+    if data.get('code') != code or str(data.get('market')) != market:
+        raise ValueError('东方财富未返回该标的')
+    return data
+
+
 def board_history(symbol, limit):
-    endpoint = '/api/qt/stock/kline/get?'
-    params = dict(secid='90.' + symbol, klt=101, fqt=0, lmt=limit, end=20500101,
-                  fields1='f1,f2,f3,f4,f5,f6', fields2='f51,f52,f53,f56')
-    query = urlencode(params, safe=',')
-    public_chart_query = urlencode(dict(params, cb='factorBoard', fqt=1, lmt=limit,
-        ut='fa5fd1943c7b386f172d6893dbfba10b',
-        fields2='f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61'))
-    requests = (
-        ('push2his.eastmoney.com', query, 3, False),
-        ('7.push2his.eastmoney.com', query, 3, False),
-        ('push2his.eastmoney.com', public_chart_query, 5, True),
-    )
-    for host, parameters, volume_index, jsonp in requests:
-        address = f'https://{host}{endpoint}{parameters}'
-        try:
-            payload = subprocess.check_output(
-                ['curl', '--fail', '--silent', '--compressed', '--max-time', '3',
-                 '--referer', f'https://quote.eastmoney.com/bk/90.{symbol}.html', address],
-                timeout=4).decode('utf-8-sig').strip()
-            if jsonp:
-                match = re.fullmatch(r'factorBoard\((.*)\);?', payload, flags=re.S)
-                if not match:
-                    continue
-                payload = match.group(1)
-            data = json.loads(payload).get('data') or {}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            continue
-        if data.get('code') == symbol and data.get('market') == 90 and data.get('klines'):
-            rows = [line.split(',') for line in data['klines']]
-            points = history_points(rows, close=2, volume=volume_index)
-            if len(points) >= 2:
-                return {'points': points[-limit:], 'source': '东方财富日线'}
-    raise ValueError('东方财富板块日线暂不可用')
+    secid = '90.' + symbol
+    try:
+        data = east_mobile_chart('push2his.eastmoney.com', 'kline', secid,
+            klt=101, fqt=1, lmt=limit, end=20500000, iscca=1,
+            fields1=','.join(f'f{i}' for i in range(1, 9)),
+            fields2=','.join(f'f{i}' for i in range(51, 65)),
+            ut='f057cbcbce2a86e2866ab8877db1d059', forcect=1)
+        if not data.get('klines'):
+            raise ValueError('东方财富移动端未返回日线')
+    except (OSError, ValueError):
+        data = east_mobile_chart('push2his.eastmoney.com', 'kline', secid, callback='factorBoard',
+            ut='fa5fd1943c7b386f172d6893dbfba10b', fields1='f1,f2,f3,f4,f5,f6',
+            fields2=','.join(f'f{i}' for i in range(51, 62)),
+            klt=101, fqt=1, beg=0, end=20500101, smplmt=460, lmt=limit)
+    points = history_points([line.split(',') for line in data.get('klines', [])], close=2, volume=5)
+    if len(points) < 2:
+        raise ValueError('东方财富板块日线暂不可用')
+    return {'points': points[-limit:], 'source': '东方财富日线'}
 
 
 def history_points(rows, close, volume):
@@ -343,12 +356,23 @@ def east_series(kind, secid, **params):
 def find_instruments(term, market, bucket):
     rows = []
     if market == 'board':
-        raw = get_json('https://searchapi.eastmoney.com/api/suggest/get', input=term, type=14)
-        for item in (raw.get('QuotationCodeTable') or {}).get('Data') or []:
-            code = str(item.get('Code',''))
-            if BOARD.fullmatch(code):
-                rows.append({'id':code,'name':item['Name'],'code':code})
-        return rows[:16]
+        term_key = re.sub(r'\s+', '', term.casefold())
+        cached = {}
+        for page in range(1, 6):
+            for row in read_data(ROOT / 'data' / 'market_industries' / f'{page}.json').get('rows', []):
+                label = re.sub(r'\s+', '', (row['name'] + row['code']).casefold())
+                if term_key in label:
+                    cached[row['id']] = {key: row[key] for key in ('id', 'name', 'code')}
+        try:
+            raw = get_json('https://searchapi.eastmoney.com/api/suggest/get', input=term, type=14)
+            for item in (raw.get('QuotationCodeTable') or {}).get('Data') or []:
+                code = str(item.get('Code', ''))
+                if BOARD.fullmatch(code):
+                    rows.append({'id': code, 'name': item['Name'], 'code': code})
+        except (OSError, ValueError, KeyError):
+            if not cached:
+                raise
+        return list({row['id']: row for row in rows + list(cached.values())}.values())[:16]
     address = 'https://smartbox.gtimg.cn/s3/?' + urlencode(dict(q=term, t='all', v=2, c=1))
     raw = read_url(address).decode('gb18030', errors='replace')
     match = re.search(r'v_hint\s*=\s*"([^"]*)"',raw)
@@ -408,6 +432,34 @@ def east_quote(symbol):
             'zone':'北京时间'}
 
 
+def east_chart_minutes(secid):
+    fields = dict(fields1='f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f17',
+                  fields2='f51,f53,f54,f55,f56,f57,f58')
+    try:
+        item = east_mobile_chart('push2.eastmoney.com', 'trends2', secid, callback='quotepushdata0',
+            **fields, iscr=0, iscca=0, ut='f057cbcbce2a86e2866ab8877db1d059', ndays=1)
+        if item.get('trends'):
+            return item
+    except (OSError, ValueError):
+        pass
+    # The desktop chart also exposes its initial complete session as one SSE event.
+    query = urlencode(dict(**fields, mpi=1000, ut='fa5fd1943c7b386f172d6893dbfba10b',
+                           secid=secid, ndays=1, iscr=0, iscca=0, wbp2u='|0|0|0|web'), safe=',')
+    request = Request('https://76.push2.eastmoney.com/api/qt/stock/trends2/sse?' + query,
+                      headers={'User-Agent': 'Mozilla/5.0', 'Referer': 'https://quote.eastmoney.com/',
+                               'Accept': 'text/event-stream'})
+    with urlopen(request, timeout=4) as response:
+        for _ in range(8):
+            line = response.readline(500_000)
+            if not line:
+                break
+            if line.startswith(b'data:'):
+                item = east_chart_data(json.loads(line[5:]), secid)
+                if item.get('trends'):
+                    return item
+    raise ValueError('东方财富分时暂不可用')
+
+
 def latest_session(symbol):
     if symbol in SINA_FUTURES or symbol in SINA_FX:
         try:
@@ -418,10 +470,15 @@ def latest_session(symbol):
     source = '腾讯财经分时'
     if BOARD.fullmatch(symbol) or symbol in EXTERNAL:
         secid = symbol if symbol in EXTERNAL else '90.' + symbol
-        item = east_series('trends2',secid,fields1='f1,f2,f3,f4,f5,f6,f7,f8',
-                           fields2='f51,f52,f53,f54,f55,f56,f57,f58', iscr=0, ndays=1)
-        rows = [row.split(',') for row in item.get('trends',[])]
-        ordered = [(row[0],number(row[2])) for row in rows if len(row)>2 and number(row[2]) is not None]
+        try:
+            item = east_chart_minutes(secid)
+        except (OSError, ValueError):
+            item = east_series('trends2', secid, fields1='f1,f2,f3,f4,f5,f6,f7,f8',
+                               fields2='f51,f53,f54,f55,f56,f57,f58', iscr=0, ndays=1)
+        rows = [row.split(',') for row in item.get('trends', [])]
+        ordered = [(row[0], number(row[1])) for row in rows
+                   if len(row) > 1 and re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}', row[0])
+                   and number(row[1]) is not None and number(row[1]) > 0]
         if not ordered:
             raise ValueError('分时行情暂不可用')
         first_day = ordered[0][0][:10]
@@ -597,6 +654,33 @@ def factor_catalog():
         dashboard['meta']['start'], dashboard['meta']['end']]}
 
 
+def assistant_series(symbol, mode):
+    if symbol == 'DGS10':
+        if mode == 'daily':
+            return persisted_market_data('market_history', 'DGS10_370', macro)
+        return None
+    if not (DOMESTIC.fullmatch(symbol) or AMERICAN.fullmatch(symbol) or BOARD.fullmatch(symbol) or symbol in EXTERNAL):
+        return None
+    return history(symbol, 270) if mode == 'daily' else intraday(symbol, int(time()) // 60)
+
+
+def assistant_quote(symbol):
+    if DOMESTIC.fullmatch(symbol) or AMERICAN.fullmatch(symbol):
+        return quotes([symbol]).get(symbol)
+    if BOARD.fullmatch(symbol) or symbol in EXTERNAL:
+        return persisted_market_data('market_external_quotes', symbol, lambda: east_quote(symbol))
+    return None
+
+
+ASSISTANT_LOADERS = {
+    'daily': lambda symbol: assistant_series(symbol, 'daily'),
+    'intraday': lambda symbol: assistant_series(symbol, 'intraday'),
+    'quote': assistant_quote,
+    'search': lambda term, market: find_instruments(term, market, int(time()) // 300),
+    'valuation': lambda symbol: valuation(symbol) if DOMESTIC.fullmatch(symbol) and symbol not in DOMESTIC_INDICES else None,
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_payload(self, status, kind, body):
         self.send_response(status)
@@ -609,6 +693,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def json(self, data, status=200):
         self.send_payload(status, 'application/json', json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
+
+    def do_POST(self):
+        if self.path != '/api/assistant':
+            self.json({'error': '路径不存在'}, 404)
+            return
+        port = self.server.server_address[1]
+        hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+        origin = self.headers.get('Origin')
+        if (self.headers.get('Host') not in hosts or
+                (origin and origin != 'http://' + self.headers['Host'])):
+            self.json({'error': '来源无效'}, 403)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 0 < length <= 64_000 or self.headers.get_content_type() != 'application/json':
+                raise ValueError('invalid body')
+            payload = json.loads(self.rfile.read(length))
+        except (ValueError, OSError):
+            self.json({'error': '对话格式无效'}, 400)
+            return
+        try:
+            self.json(reply(payload, ROOT, factor_catalog, EXTERNAL, ASSISTANT_LOADERS))
+        except AssistantError as exc:
+            self.json({'error': str(exc)}, exc.status)
 
     def do_GET(self):
         request = urlsplit(self.path)

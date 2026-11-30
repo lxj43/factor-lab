@@ -45,6 +45,7 @@ class IntradayBoard {
       clearTimeout(debounce);
       debounce=setTimeout(()=>this.remoteSearch(),280);
     });
+    $("intraday-retry").addEventListener("click",()=>this.select(this.active));
     $("intraday-prev").addEventListener("click",()=>this.loadBoards(this.page-1));
     $("intraday-next").addEventListener("click",()=>this.loadBoards(this.page+1));
     this.chart.addEventListener("pointermove",event=>this.hover(event));
@@ -125,17 +126,32 @@ class IntradayBoard {
     const same=this.active.id===item.id;
     this.active=item;
     $("intraday-name").textContent=item.name;
+    $("intraday-name").dataset.symbol=item.id;
     $("intraday-tip").hidden=true;
+    $("intraday-retry").hidden=true;
+    $("intraday-official").hidden=true;
     if(!same || !this.data){
       this.data=null;
-      $("intraday-value").textContent="—";
+      const quote=lookup.get(item.id) || item;
+      $("intraday-value").textContent=quote.value == null ? "—" : formatValue(quote.value,quote.unit)+" "+(quote.unit || "");
       $("intraday-change").textContent="";
       $("intraday-source").textContent="";
-      $("intraday-session").textContent="";
+      $("intraday-session").textContent=quote.value==null ? "" : "最新报价 · "+formatTime(quote);
+      $("intraday-state").hidden=false;
       $("intraday-status").textContent="正在加载分时…";
       this.draw();
     }
     this.render();
+    if (!lookup.has(item.id) && item.id!==macroRate.id) {
+      loadInstrumentQuote(item).then(quote=>{
+        if(ticket!==this.ticket)return;
+        if(!this.data && quote.value!=null){
+          $("intraday-value").textContent=formatValue(quote.value,quote.unit)+" "+(quote.unit || "");
+          $("intraday-session").textContent="最新报价 · "+formatTime(quote);
+        }
+        this.render();
+      }).catch(()=>{});
+    }
     try{
       if(item.id===macroRate.id){
         const rate=await api("macro");
@@ -157,12 +173,22 @@ class IntradayBoard {
       $("intraday-session").textContent=data.date+" · "+data.zone+" · "+data.open+" — "+data.close+(data.overnight?"（次日）":"");
       $("intraday-source").textContent=data.source+" · 最后记录 "+last.time+(data.cached?" · 上次保存":"");
       $("intraday-status").textContent="";
+      $("intraday-state").hidden=true;
       this.chart.setAttribute("aria-label",item.name+"，"+data.date+"，"+data.open+"开盘至"+data.close+"收盘，最后记录 "+last.time+" "+format(last.value));
       this.draw();
     }catch(_){
       if(ticket!==this.ticket)return;
-      if(this.data) $("intraday-source").textContent+=" · 更新暂不可用";
-      else $("intraday-status").textContent="暂未取得该标的的分时数据";
+      if(this.data){
+        const note=$("intraday-source");
+        if(!note.textContent.endsWith(" · 更新暂不可用"))note.textContent+=" · 更新暂不可用";
+      }else{
+        $("intraday-status").textContent="分时数据暂未返回"+(lookup.get(item.id)?.value!=null?"，已显示最新可用报价":"");
+        $("intraday-retry").hidden=false;
+        if(/^BK\d{4}$/.test(item.id)){
+          $("intraday-official").href="https://quote.eastmoney.com/bk/90."+item.id+".html";
+          $("intraday-official").hidden=false;
+        }
+      }
     }
   }
 

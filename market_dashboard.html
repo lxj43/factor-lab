@@ -10,6 +10,8 @@
 <script src="market_charts.js" defer></script>
 <script src="market_intraday.js" defer></script>
 <link rel="stylesheet" href="dashboard_glass.css">
+<link rel="stylesheet" href="factor_experience.css">
+<script src="factor_experience.js" defer></script>
 </head>
 <body class="dashboard-page market-page">
 
@@ -28,7 +30,8 @@
 <section id="history" class="market-history" aria-labelledby="market-history-title" hidden>
 <h2 id="market-history-title">历史行情变化</h2>
 <section class="index-strip" aria-labelledby="index-strip-title">
-  <div class="index-strip-heading"><h2 id="index-strip-title">指数快照</h2><span>最新价 · 较昨收</span></div>
+  <div class="index-strip-heading"><h2 id="index-strip-title">指数快照</h2><span>最新价 · 较昨收</span>
+  <input class="fl-strategy-search index-search" type="search" id="index-search" aria-label="搜索指数快照" placeholder="搜索指数名称或代码" maxlength="32"></div>
   <div class="overview" id="overview"></div>
 </section>
 <div class="market-boards" id="market-boards">
@@ -87,7 +90,11 @@
       </div>
       <div class="board-plot">
         <canvas id="intraday-chart" role="img" aria-label="盘中价格曲线"></canvas>
-        <p class="board-empty" id="intraday-status" role="status"></p>
+        <div class="trend-state" id="intraday-state">
+          <p id="intraday-status" role="status"></p>
+          <button type="button" id="intraday-retry" hidden>重试分时</button>
+          <a id="intraday-official" target="_blank" rel="noopener" hidden>查看东方财富行情</a>
+        </div>
         <div class="board-tooltip" id="intraday-tip" hidden></div>
       </div>
       <p class="note intraday-source" id="intraday-source"></p>
